@@ -878,6 +878,19 @@ button.dev-top-row:hover { background: var(--muted); }
 .dev-cte-tb td:last-child { white-space: nowrap; font-weight: 600; }
 .dev-cte-tb td:last-child .dev-pb { background: var(--pb); margin-right: 3px; }
 .dev-cte-tb tfoot td { position: sticky; bottom: 0; background: var(--card, #fff); }
+.dev-cart-name { display: inline-flex; align-items: center; gap: 8px; }
+.dev-tb tr.dev-cart-sub td { padding: 0; background: var(--muted); border-bottom: 1px solid var(--border); text-align: left; }
+.dev-cart-box { padding: 10px 14px 12px 38px; }
+.dev-cart-box-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.dev-cart-box-head strong { font-size: 12px; color: var(--foreground); }
+.dev-cart-box-head small { color: var(--muted-foreground); font: 500 10px 'IBM Plex Mono', monospace; }
+.dev-cart-bulk { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; max-width: 620px; }
+.dev-cart-bulk .dev-edit { flex: 1; min-width: 0; }
+.dev-cart-list { max-height: 360px; overflow-y: auto; background: var(--card, #fff); border: 1px solid var(--border); }
+.dev-cart-li { display: grid; grid-template-columns: minmax(0, 1.3fr) 56px 90px 44px minmax(180px, 1.2fr); gap: 10px; align-items: center; padding: 4px 10px; border-bottom: 1px solid var(--border); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dev-cart-li > span:nth-child(n+2):nth-child(-n+4) { text-align: right; }
+.dev-cart-li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-cart-li-head { position: sticky; top: 0; z-index: 1; background: var(--card, #fff); font: 600 10px 'IBM Plex Mono', monospace; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-foreground); }
 .dev-oc-list { max-height: 1100px; overflow-y: auto; }
 .dev-oc { border-top: 1px solid var(--border); }
 .dev-oc.active { box-shadow: 0 0 0 1px var(--green) inset; }
@@ -4813,6 +4826,16 @@ function DevClienteCtes({ nome, listPerm, listCtes, perms, onPerm, onClose }) {
   </div>;
 }
 
+/* Atribuir o mesmo responsável a todos os clientes listados de uma vez. */
+function DevBulkAssign({ n, onApply }) {
+  const [v, setV] = useState("");
+  const go = () => { const t = v.trim(); if (!t) return; onApply(t); setV(""); };
+  return <div className="dev-cart-bulk">
+    <input className="dev-edit empty" list="dev-resp-list" value={v} placeholder={`Atribuir os ${n} clientes a… (escolha ou digite)`} aria-label="Responsável para todos os clientes da lista" onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") go(); }} />
+    <button type="button" className="secondary-action" disabled={!v.trim()} onClick={go}>Aplicar aos {n}</button>
+  </div>;
+}
+
 function AnaliseDevolucoes() {
   const isAdminP = useIsAdmin(); const [metas, setMeta] = useMetas();
   const todayOff = useMemo(() => { const d = new Date(); return isoToDayOffset(`${d.getFullYear()}-${devPad2(d.getMonth() + 1)}-${devPad2(d.getDate())}`); }, []);
@@ -4832,6 +4855,7 @@ function AnaliseDevolucoes() {
   const [rankBy, setRankBy] = useState("cte");
   const [filaSort, setFilaSort] = useState("valor");
   const [recvOpen, setRecvOpen] = useState(() => new Set());
+  const [cartOpen, setCartOpen] = useState(() => new Set([DEV_SEM_RESP])); // "Sem responsável" já abre para atribuir
   const [showSum, setShowSum] = useState(false);
   const [copied, setCopied] = useState(false);
   const bulkRef = useRef(null);
@@ -4995,6 +5019,13 @@ function AnaliseDevolucoes() {
 
   /* 2 · Carteira por responsável (respeita filiais e filtros, menos o de responsável). */
   const carteira = useMemo(() => devByResp(devFilter(scoped, f, q, ["resp"])), [scoped, f, q]);
+  const cartClis = useMemo(() => {
+    const by = new Map();
+    for (const r of devFilter(scoped, f, q, ["resp"])) { if (!by.has(r.respLabel)) by.set(r.respLabel, []); by.get(r.respLabel).push(r); }
+    const out = new Map();
+    for (const [label, l] of by) out.set(label, devClientList(l, clientes, (x) => x.cte));
+    return out;
+  }, [scoped, f, q, clientes]);
   const carteiraTot = useMemo(() => devSummarize(devFilter(scoped, f, q, ["resp"])), [scoped, f, q]);
   /* 3 · Fila de prioridade: clientes com CTes há mais de 60 dias na filial. */
   const filaBase = useMemo(() => devFilter(scoped, f, q, ["perm", "cli"]).filter((r) => r.dias !== null && r.dias > 60), [scoped, f, q]);
@@ -5267,17 +5298,35 @@ function AnaliseDevolucoes() {
     </section>
 
     <section className="client-table-card dev-cart">
-      <div className="client-toolbar"><div><strong>Carteira por responsável</strong><small>quem tem o quê e o que está envelhecendo · clique no nome para filtrar o painel · "Atribuir focal" leva à troca em lote dos clientes sem dono</small></div></div>
+      <div className="client-toolbar"><div><strong>Carteira por responsável</strong><small>quem tem o quê e o que está envelhecendo · clique no nome para filtrar o painel · "+" abre os clientes de cada responsável · em "Sem dono" já dá para atribuir o focal de cada cliente ou de todos de uma vez</small></div></div>
       <div className="diag-scroll"><table className="dev-tb">
         <thead><tr><th>Responsável</th><th>Clientes</th><th>CTes</th><th>Valor das NFs</th><th>Acima de 90 dias (CTes)</th><th>NFs vencidas</th><th>Sem ocorrência (NFs)</th><th>Dias médios</th><th>Ação</th></tr></thead>
         <tbody>
-          {carteira.map((g) => { const sem = g.label === DEV_SEM_RESP; const on = f.resp.includes(g.label); return <tr key={g.label} className={`${sem ? "warn" : ""} ${on ? "on" : ""}`}>
-            <td><button type="button" className="dev-link-name" aria-pressed={on} onClick={() => toggleFacet("resp", g.label)} title="Filtrar o painel por este responsável">{sem ? <span className="dev-pill">SEM DONO</span> : g.label}{on ? " ✓" : ""}</button></td>
+          {carteira.map((g) => { const sem = g.label === DEV_SEM_RESP; const on = f.resp.includes(g.label); const open = cartOpen.has(g.label); const clis = cartClis.get(g.label) || [];
+            const toggle = () => setCartOpen((p) => { const n = new Set(p); if (n.has(g.label)) n.delete(g.label); else n.add(g.label); return n; });
+            return <React.Fragment key={g.label}>
+          <tr className={`${sem ? "warn" : ""} ${on ? "on" : ""}`}>
+            <td><span className="dev-cart-name"><button type="button" className="dev-expand" aria-expanded={open} aria-label={`${open ? "Recolher" : "Abrir"} clientes de ${sem ? "sem responsável" : g.label}`} onClick={toggle}>{open ? "−" : "+"}</button><button type="button" className="dev-link-name" aria-pressed={on} onClick={() => toggleFacet("resp", g.label)} title="Filtrar o painel por este responsável">{sem ? <span className="dev-pill">SEM DONO</span> : g.label}{on ? " ✓" : ""}</button></span></td>
             <td>{numberInt.format(g.clientes)}</td><td>{numberInt.format(g.cte)}</td><td>{devMoney0.format(g.valor)}</td>
             <td><span className="dev-minibar"><span className={g.cte && g.cte90 / g.cte >= 0.5 ? "dev-bad-text" : ""}>{numberInt.format(g.cte90)} · {devPct(g.cte90, g.cte)}</span><i><b style={{ width: `${g.cte ? Math.round((g.cte90 / g.cte) * 100) : 0}%` }} /></i></span></td>
             <td>{devPct(g.venc, g.nf)}</td><td>{numberInt.format(g.semOcor)}</td><td>{g.dias === null ? "—" : number.format(g.dias)}</td>
-            <td>{sem ? <button type="button" className="secondary-action" onClick={assignFocal}>Atribuir focal</button> : <button type="button" className="secondary-action" onClick={() => setFacet("resp", [g.label])}>Ver clientes</button>}</td>
-          </tr>; })}
+            <td>{sem ? <button type="button" className="secondary-action" onClick={toggle}>{open ? "Fechar lista" : "Atribuir focal"}</button> : <button type="button" className="secondary-action" onClick={() => setFacet("resp", [g.label])}>Ver clientes</button>}</td>
+          </tr>
+          {open && <tr className="dev-cart-sub"><td colSpan={9}>
+            <div className="dev-cart-box">
+              <div className="dev-cart-box-head"><strong>{sem ? "Clientes sem responsável" : `Clientes de ${g.label}`} · {numberInt.format(clis.length)}</strong><small>{sem ? "digite ou escolha o responsável em cada cliente (grava ao sair do campo / Enter) e ele sai desta lista" : "para trocar de focal, edite o nome do cliente"}</small></div>
+              {clis.length > 1 && <DevBulkAssign n={clis.length} onApply={(nome) => setClientCfgMany(clis.map((c) => c.key), { resp: nome })} />}
+              <div className="dev-cart-list">
+                <div className="dev-cart-li dev-cart-li-head"><span>Cliente</span><span>CTes</span><span>Valor</span><span>Dias</span><span>Responsável</span></div>
+                {clis.map((c) => <div key={c.key} className="dev-cart-li">
+                  <span title={c.nome}>{c.short}</span><span>{numberInt.format(c.cte)}</span><span>{devMoneyShort(c.valor)}</span><span>{c.dias === null ? "—" : Math.round(c.dias)}</span>
+                  <DevEdit value={sem ? "" : g.label} placeholder="Responsável · digite o nome" listId="dev-resp-list" onCommit={(v) => { if (v) setClientCfg(c.key, { resp: v }); }} />
+                </div>)}
+                {clis.length === 0 && <div className="dev-top-empty">Nenhum cliente nesta seleção.</div>}
+              </div>
+            </div>
+          </td></tr>}
+          </React.Fragment>; })}
           <tr className="tot"><td>Total</td><td>{numberInt.format(new Set(devFilter(scoped, f, q, ["resp"]).map((r) => r.cli)).size)}</td><td>{numberInt.format(carteiraTot.cte)}</td><td>{devMoney0.format(carteiraTot.valor)}</td><td>{numberInt.format(carteiraTot.cte90)} · {devPct(carteiraTot.cte90, carteiraTot.cte)}</td><td>{devPct(carteiraTot.venc, carteiraTot.nf)}</td><td>{numberInt.format(carteiraTot.semOcor)}</td><td>{carteiraTot.dias === null ? "—" : number.format(carteiraTot.dias)}</td><td /></tr>
         </tbody>
       </table></div>
