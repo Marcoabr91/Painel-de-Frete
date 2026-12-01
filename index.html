@@ -859,6 +859,25 @@ button.dev-top-row:hover { background: var(--muted); }
 .dev-box-scroll { max-height: 130px; overflow-y: auto; }
 .dev-cl-row { grid-template-columns: minmax(0, 1fr) 44px 54px 78px 40px; min-height: 26px; }
 .dev-cl-row > span:nth-child(n+2) { text-align: right; }
+.dev-cli-panel { margin: 10px 12px 12px; padding: 10px 12px 12px; border: 1px solid var(--green); background: color-mix(in srgb, var(--green) 5%, transparent); }
+.dev-cli-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 6px; }
+.dev-cli-head strong { display: block; font-size: 13px; color: var(--foreground); overflow-wrap: anywhere; }
+.dev-cli-head small { display: block; color: var(--muted-foreground); font: 500 11px 'IBM Plex Mono', monospace; margin-top: 2px; }
+.dev-cli-x { flex: none; border: 1px solid var(--border); background: var(--card, #fff); color: var(--foreground); font: 600 10px 'IBM Plex Mono', monospace; padding: 4px 8px; cursor: pointer; }
+.dev-cli-x:hover { border-color: var(--foreground); }
+.dev-cli-per { display: grid; gap: 2px; margin: 6px 0 10px; }
+.dev-cli-per-row { display: grid; grid-template-columns: minmax(0, 1.4fr) 54px 76px 84px; gap: 8px; align-items: center; width: 100%; text-align: left; border: 0; background: transparent; padding: 4px 6px; font-size: 11px; color: var(--foreground); cursor: pointer; font-variant-numeric: tabular-nums; }
+.dev-cli-per-row > span:nth-child(n+2) { text-align: right; }
+.dev-cli-per-row:hover { background: var(--muted); }
+.dev-cli-per-row.active { box-shadow: 0 0 0 1px var(--pb) inset; background: color-mix(in srgb, var(--pb) 10%, transparent); }
+.dev-cte-scroll { max-height: 340px; overflow-y: auto; border-top: 1px solid var(--border); }
+.dev-cte-tb th { position: sticky; top: 0; background: var(--card, #fff); z-index: 1; }
+.dev-cte-tb th button { all: unset; cursor: pointer; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; }
+.dev-cte-tb th:first-child button { text-align: left; }
+.dev-cte-tb td small { color: var(--muted-foreground); font-size: 10px; }
+.dev-cte-tb td:last-child { white-space: nowrap; font-weight: 600; }
+.dev-cte-tb td:last-child .dev-pb { background: var(--pb); margin-right: 3px; }
+.dev-cte-tb tfoot td { position: sticky; bottom: 0; background: var(--card, #fff); }
 .dev-oc-list { max-height: 1100px; overflow-y: auto; }
 .dev-oc { border-top: 1px solid var(--border); }
 .dev-oc.active { box-shadow: 0 0 0 1px var(--green) inset; }
@@ -4631,8 +4650,20 @@ function devSeed(data, c) {
 }
 function devRespOf(cfg, data, c) { const x = cfg[c.key]; return x && x.resp !== undefined ? x.resp : devSeed(data, c); }
 function devCatOf(cfg, c) { const x = cfg[c.key]; return (x && x.cat) || c.cat; }
+/* Só entra no módulo o que é DESTINADO a GRU - EXA (coluna "Filial destino"). O que tem outro destino (SJK, JDI…) segue no Embarque
+   e é desconsiderado aqui. Se a base não trouxer a coluna "Filial destino" preenchida, não há como separar e nada é descartado. */
+const devIsGruDest = (v) => String(v || "").toUpperCase().split(/[^A-Z0-9]+/).some((t) => t === "GRU" || t === "EXA");
+function devOnlyGruExa(rows) {
+  if (!rows.some((r) => r.filDestino)) return { rows, fora: [] };
+  const dentro = [], fora = [];
+  for (const r of rows) (devIsGruDest(r.filDestino) ? dentro : fora).push(r);
+  return { rows: dentro, fora };
+}
+const devCountCte = (rows) => new Set(rows.map((r) => `${r.filOrigem}-${r.cte}`)).size;
 function devMakeData(d, label, updatedAt) {
-  return { rows: devUnpack(d.pack), aux: d.aux || {}, auxRoot: d.auxRoot || {}, auxName: d.auxName || {}, label, updatedAt };
+  const { rows, fora } = devOnlyGruExa(devUnpack(d.pack));
+  const lab = String(label || "").replace(/\s·\s[\d.]+ NF\(s\)\s·\s[\d.]+ CTe\(s\)/, ` · ${numberInt.format(rows.length)} NF(s) · ${numberInt.format(devCountCte(rows))} CTe(s)`);
+  return { rows, aux: d.aux || {}, auxRoot: d.auxRoot || {}, auxName: d.auxName || {}, label: lab, updatedAt, foraNf: fora.length, foraCte: devCountCte(fora) };
 }
 
 /* Campo de texto que só grava ao sair do campo / Enter (Esc cancela) — usado no responsável. */
@@ -4710,6 +4741,74 @@ function DevClientBox({ clis, activeKeys, onPick }) {
       {clis.map((t) => <button key={t.key} type="button" aria-pressed={activeKeys.includes(t.key)} className={`dev-top-row dev-cl-row ${activeKeys.includes(t.key) ? "active" : ""}`} title={`${t.nome} — clique para filtrar só este cliente`} onClick={() => onPick(t.key)}>
         <span>{t.short}</span><span>{numberInt.format(t.cte)}</span><span>{numberInt.format(t.vol)}</span><span>{devMoneyShort(t.valor)}</span><span>{t.dias === null ? "—" : Math.round(t.dias)}</span>
       </button>)}
+    </div>
+  </div>;
+}
+
+/* Cliente selecionado na Permanência na filial: períodos em % + relação dos conhecimentos (CTe · Volume · Valor · Dias na filial),
+   do maior para o menor número de dias. Cada CTe aparece uma vez (soma das NFs do conhecimento). */
+function DevClienteCtes({ nome, listPerm, listCtes, perms, onPerm, onClose }) {
+  const [ord, setOrd] = useState({ key: "dias", dir: "desc" });
+  const bands = useMemo(() => {
+    const by = new Map();
+    for (const r of listPerm) { if (!by.has(r.perm)) by.set(r.perm, []); by.get(r.perm).push(r); }
+    const all = DEV_PERM_LABELS.map((label) => ({ label, tone: devPermTone(label), ...devSummarize(by.get(label) || []) })).filter((b) => b.cte > 0);
+    const base = all.reduce((a, b) => a + b.cte, 0) || 1;
+    return { all, base };
+  }, [listPerm]);
+  const ctes = useMemo(() => {
+    const m = new Map();
+    for (const r of listCtes) {
+      let e = m.get(r.ck);
+      if (!e) { e = { ck: r.ck, cte: r.cte, nf: 0, vol: 0, valor: 0, dias: r.dias, perm: r.perm }; m.set(r.ck, e); }
+      e.nf++; e.vol += r.volume || 0; e.valor += r.valor || 0;
+      if (r.dias !== null && r.dias !== undefined && (e.dias === null || e.dias === undefined || r.dias > e.dias)) { e.dias = r.dias; e.perm = r.perm; }
+    }
+    const dir = ord.dir === "asc" ? 1 : -1;
+    const val = (e) => ord.key === "cte" ? e.cte : e[ord.key] ?? -1;
+    return [...m.values()].sort((a, b) => {
+      const x = val(a), y = val(b);
+      const c = ord.key === "cte" ? String(x).localeCompare(String(y), "pt-BR", { numeric: true }) : x - y;
+      return c * dir || (b.dias ?? -1) - (a.dias ?? -1) || String(a.cte).localeCompare(String(b.cte), "pt-BR", { numeric: true });
+    });
+  }, [listCtes, ord]);
+  const tot = useMemo(() => devSummarize(listCtes), [listCtes]);
+  const arrow = (k) => (ord.key === k ? (ord.dir === "asc" ? " ▲" : " ▼") : "");
+  const sortBy = (k) => setOrd((p) => (p.key === k ? { key: k, dir: p.dir === "asc" ? "desc" : "asc" } : { key: k, dir: "desc" }));
+  return <div className="dev-cli-panel">
+    <div className="dev-cli-head">
+      <div><strong>{nome}</strong><small>{numberInt.format(tot.cte)} CTes · {numberInt.format(tot.vol)} volumes · {devMoney0.format(tot.valor)}</small></div>
+      <button type="button" className="dev-cli-x" onClick={onClose} title="Voltar à visão de todos os clientes">Limpar cliente ✕</button>
+    </div>
+    <strong className="dev-detail-title">Períodos de permanência · % dos CTes do cliente</strong>
+    <div className="dev-stack" role="group" aria-label="Períodos de permanência do cliente">
+      {bands.all.map((b) => <button key={b.label} type="button" aria-pressed={perms.includes(b.label)} className={`${devPb(b.tone)} ${perms.includes(b.label) ? "active" : ""}`} style={{ flexGrow: b.cte }} title={`${b.label}: ${numberInt.format(b.cte)} CTes (${devPct(b.cte, bands.base)}) · ${devMoney0.format(b.valor)}`} onClick={() => onPerm(b.label)}>{b.cte / bands.base >= 0.08 ? devPct(b.cte, bands.base) : ""}</button>)}
+    </div>
+    <div className="dev-cli-per">
+      {bands.all.map((b) => <button key={b.label} type="button" aria-pressed={perms.includes(b.label)} className={`dev-cli-per-row ${devPb(b.tone)} ${perms.includes(b.label) ? "active" : ""}`} onClick={() => onPerm(b.label)} title="Filtrar a relação de CTes por este período">
+        <span className="dev-per-name"><i className="dev-pb" />{b.label}</span><span><b>{devPct(b.cte, bands.base)}</b></span><span>{numberInt.format(b.cte)} CTes</span><span>{devMoneyShort(b.valor)}</span>
+      </button>)}
+    </div>
+    <strong className="dev-detail-title">Relação de conhecimentos · {numberInt.format(ctes.length)} CTe(s){perms.length ? ` · período: ${perms.join(", ")}` : ""} · maior → menor dias na filial</strong>
+    <div className="dev-cte-scroll">
+      <table className="dev-tb dev-cte-tb">
+        <thead><tr>
+          <th><button type="button" onClick={() => sortBy("cte")}>CTe{arrow("cte")}</button></th>
+          <th><button type="button" onClick={() => sortBy("vol")}>Volume{arrow("vol")}</button></th>
+          <th><button type="button" onClick={() => sortBy("valor")}>Valor{arrow("valor")}</button></th>
+          <th><button type="button" onClick={() => sortBy("dias")}>Dias na filial{arrow("dias")}</button></th>
+        </tr></thead>
+        <tbody>
+          {ctes.map((e) => <tr key={e.ck} className={devPb(devPermTone(e.perm))}>
+            <td title={e.nf > 1 ? `${e.nf} NFs neste CTe` : "1 NF"}>{e.cte}{e.nf > 1 && <small> · {e.nf} NFs</small>}</td>
+            <td>{numberInt.format(e.vol)}</td>
+            <td>{devMoney0.format(e.valor)}</td>
+            <td><i className="dev-pb" /> {e.dias === null || e.dias === undefined ? "—" : numberInt.format(Math.round(e.dias))}</td>
+          </tr>)}
+          {ctes.length === 0 && <tr><td colSpan={4}>Nenhum CTe para a seleção.</td></tr>}
+        </tbody>
+        {ctes.length > 0 && <tfoot><tr className="tot"><td>Total · {numberInt.format(ctes.length)}</td><td>{numberInt.format(tot.vol)}</td><td>{devMoney0.format(tot.valor)}</td><td>{tot.dias === null ? "—" : `${number.format(tot.dias)} méd.`}</td></tr></tfoot>}
+      </table>
     </div>
   </div>;
 }
@@ -4794,13 +4893,16 @@ function AnaliseDevolucoes() {
       const auxName = names.find((n) => normalizeHeader(n) === "auxiliar");
       const wb = XLSX.read(buf, { type: "array", cellDates: true, sheets: [main, auxName].filter(Boolean) });
       const toRows = (n) => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: "", raw: true });
-      const parsed = parseDevolucoes(toRows(main), auxName ? toRows(auxName) : null);
+      const parsedAll = parseDevolucoes(toRows(main), auxName ? toRows(auxName) : null);
+      const { rows: gruRows, fora } = devOnlyGruExa(parsedAll.rows);
+      if (!gruRows.length) throw new Error('Nenhuma linha da base tem "Filial destino" GRU ou EXA. Confira a coluna "Filial destino" do relatório.');
+      const parsed = { ...parsedAll, rows: gruRows };
       const auxRoot = parsed.aux ? parsed.aux.root : data.auxRoot;
       const auxNm = parsed.aux ? parsed.aux.name : data.auxName;
-      const label = `${file.name} · ${numberInt.format(parsed.rows.length)} NF(s) · ${numberInt.format(new Set(parsed.rows.map((r) => `${r.filOrigem}-${r.cte}`)).size)} CTe(s)`;
+      const label = `${file.name} · ${numberInt.format(parsed.rows.length)} NF(s) · ${numberInt.format(devCountCte(parsed.rows))} CTe(s)`;
       const updatedAt = new Date().toISOString();
       const payload = { pack: devPack(parsed.rows), auxRoot, auxName: auxNm };
-      setData({ rows: parsed.rows, aux: {}, auxRoot, auxName: auxNm, label, updatedAt });
+      setData({ rows: parsed.rows, aux: {}, auxRoot, auxName: auxNm, label, updatedAt, foraNf: fora.length, foraCte: devCountCte(fora) });
       lsSave("devolucoes", { data: payload, label, updatedAt });
       cloudSave("devolucoes", payload, label);
     } catch (error) {
@@ -4874,6 +4976,12 @@ function AnaliseDevolucoes() {
       return { label, tone: devPermTone(label), clis, nClientes: clis.length, ...devSummarize(list) };
     }).filter((b) => b.tone >= 0 || f.perm.includes(b.label));
   }, [scoped, f, q, rankBy, clientes]);
+
+  /* Cliente(s) escolhido(s) na Permanência: períodos em % ignoram o filtro de período (para sempre mostrar a distribuição completa);
+     a relação de CTes segue todos os filtros, inclusive o período clicado. */
+  const cliSel = f.cli.length > 0;
+  const cliSelNome = useMemo(() => f.cli.map((k) => clientes.get(k)?.nome ?? k).join(" + "), [f.cli, clientes]);
+  const cliListPerm = useMemo(() => (cliSel ? devFilter(scoped, f, q, ["perm"]) : []), [cliSel, scoped, f, q]);
 
   /* Ocorrências (inclui "SEM OCORRÊNCIA", sempre no topo) com as linhas de cada uma para listar os clientes. */
   const ocorFunnel = useMemo(() => {
@@ -5053,7 +5161,7 @@ function AnaliseDevolucoes() {
       <div>
         <span className="section-kicker">08 / ANÁLISE DEVOLUÇÕES</span>
         <h2>Devoluções por cliente</h2>
-        <p>Base da aba "PBI CS - Devolução" (colunas A:AP). Suba a planilha atualizada e o painel recalcula tudo — sem filtros prévios, visão geral. Escolha uma ou várias filiais para comparar cenários. Cliente = CNPJ raiz do destinatário.</p>
+        <p>Base da aba "PBI CS - Devolução" (colunas A:AP). Suba a planilha atualizada e o painel recalcula tudo — sem filtros prévios, visão geral. Só entram CTes destinados a GRU - EXA; o que tem outro destino segue no Embarque. Escolha uma ou várias filiais para comparar cenários. Cliente = CNPJ raiz do destinatário.{data.foraNf > 0 && <> <b>Desconsiderados (outro destino): {numberInt.format(data.foraCte)} CTe(s) · {numberInt.format(data.foraNf)} NF(s).</b></>}</p>
       </div>
       <div className="client-source"><Database size={15} /> {data.label}{data.updatedAt && <small>{relativeTime(data.updatedAt)}</small>}</div>
     </div>
@@ -5196,13 +5304,14 @@ function AnaliseDevolucoes() {
 
     <div className="dev-duo">
       <section className="client-table-card">
-        <div className="client-toolbar"><div><strong>Permanência na filial</strong><small>dias desde a chegada · clique no período para filtrar · clique em um cliente para ver só ele</small></div>
+        <div className="client-toolbar"><div><strong>Permanência na filial</strong><small>dias desde a chegada · clique no período para filtrar · clique em um cliente para ver os períodos em % e a relação dos CTes</small></div>
           <div className="dev-rank" role="group" aria-label="Ordenar clientes por"><span className="dev-scope-label">Clientes por</span>{[["cte", "CTes"], ["vol", "Volumes"], ["valor", "Valor"]].map(([k, l]) => <button key={k} type="button" aria-pressed={rankBy === k} className={`dev-chip ${rankBy === k ? "active" : ""}`} onClick={() => setRankBy(k)}>{l}</button>)}</div>
         </div>
         <div className="dev-stack" role="group" aria-label="Distribuição dos CTes por período">
           {permCards.filter((b) => b.cte > 0).map((b) => <button key={b.label} type="button" aria-pressed={f.perm.includes(b.label)} className={`${devPb(b.tone)} ${f.perm.includes(b.label) ? "active" : ""}`} style={{ flexGrow: b.cte }} title={`${b.label}: ${numberInt.format(b.cte)} CTes (${devPct(b.cte, permBase)}) · ${devMoney0.format(b.valor)}`} onClick={() => toggleFacet("perm", b.label)}>{b.cte / permBase >= 0.07 ? devPct(b.cte, permBase) : ""}</button>)}
         </div>
         <div className="dev-stack-legend">{permCards.filter((b) => b.cte > 0).map((b) => <span key={b.label}><i className={`dev-pb ${devPb(b.tone)}`} />{b.label} · {devPct(b.cte, permBase)}</span>)}</div>
+        {cliSel && <DevClienteCtes nome={cliSelNome} listPerm={cliListPerm} listCtes={rows} perms={f.perm} onPerm={(l) => toggleFacet("perm", l)} onClose={() => setF((p) => ({ ...p, cli: [], perm: [] }))} />}
         {permCards.map((b) => <div key={b.label} className={`dev-perm ${devPb(b.tone)} ${f.perm.includes(b.label) ? "active" : ""}`}>
           <button type="button" className="dev-perm-head" aria-pressed={f.perm.includes(b.label)} onClick={() => toggleFacet("perm", b.label)} title="Filtrar por este período">
             <strong>{b.label}</strong>
