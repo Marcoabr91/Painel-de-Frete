@@ -901,6 +901,19 @@ button.dev-top-row:hover { background: var(--muted); }
 .dev-oc-name em { padding: 1px 6px; border: 1px solid var(--red); color: var(--red); font-size: 9px; font-style: normal; text-transform: uppercase; }
 .dev-oc-row b { text-align: right; font-variant-numeric: tabular-nums; }
 .dev-oc-row small { color: var(--muted-foreground); text-align: right; font-size: 10px; }
+.dev-ocor-top { margin-bottom: 10px; }
+.dev-ocor-grid { display: grid; grid-template-columns: minmax(380px, 0.9fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+.dev-ocor-grid .dev-oc-list { max-height: 480px; border-bottom: 1px solid var(--border); }
+.dev-ocor-right { min-width: 0; }
+@media (max-width: 1100px) { .dev-ocor-grid { grid-template-columns: 1fr; } }
+.dev-duo.single { grid-template-columns: 1fr; }
+.dev-cte-box { margin-top: 8px; }
+.dev-ocor-right .dev-cte-box { margin-top: 0; }
+.dev-cte-scroll.tall { max-height: 460px; }
+.dev-cte-tb td.dev-oc-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-cte-more { display: flex; justify-content: center; padding: 8px; }
+.dev-cte-wide th:nth-child(2), .dev-cte-wide td:nth-child(2), .dev-cte-wide th:nth-child(7), .dev-cte-wide td:nth-child(7) { text-align: left; }
+.dev-cte-wide td:nth-child(2) { min-width: 170px; }
 .dev-resp-tools { align-items: center; flex-wrap: wrap; }
 .dev-resp-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .dev-resp-form .dev-edit { width: auto; min-width: 200px; min-height: 30px; flex: 1 1 200px; max-width: 320px; }
@@ -4827,6 +4840,68 @@ function DevClienteCtes({ nome, listPerm, listCtes, perms, onPerm, onClose }) {
 }
 
 /* Atribuir o mesmo responsável a todos os clientes listados de uma vez. */
+/* Relação de conhecimentos (1 linha por CTe) — usada no bloco de Ocorrências (topo) e na Permanência.
+   Agenda / entrega = coluna "Agendamento" da base; em ENTREGA PROGRAMADA é a data combinada com o cliente
+   (se a linha vier sem agendamento, mostra a previsão de entrega marcada como "prev."). Datas passadas ficam em vermelho. */
+const DEV_OC_PROG = "ENTREGA PROGRAMADA";
+const devDateBR = (o) => (o === null || o === undefined ? "" : formatDatePtBR(dayOffsetToISO(o)));
+function DevCteList({ list, todayOff, title }) {
+  const PAGE = 100;
+  const [ord, setOrd] = useState({ key: "dias", dir: "desc" });
+  const [lim, setLim] = useState(PAGE);
+  useEffect(() => { setLim(PAGE); }, [list]);
+  const has = (v) => v !== null && v !== undefined;
+  const ctes = useMemo(() => {
+    const m = new Map();
+    for (const r of list) {
+      let e = m.get(r.ck);
+      if (!e) { e = { ck: r.ck, cte: r.cte, fil: r.filAtual || "", cli: r.cliShort, cliNome: r.cliNome, nf: 0, valor: 0, dias: r.dias, ocor: new Set(), ags: new Set(), prog: new Set(), prev: null }; m.set(r.ck, e); }
+      e.nf++; e.valor += r.valor || 0;
+      if (has(r.dias) && (!has(e.dias) || r.dias > e.dias)) e.dias = r.dias;
+      e.ocor.add(r.ocorLabel);
+      if (has(r.agendamento)) e.ags.add(r.agendamento);
+      else if (r.ocorLabel === DEV_OC_PROG && has(r.prevEntrega)) e.prog.add(r.prevEntrega);
+      if (has(r.prevEntrega) && (!has(e.prev) || r.prevEntrega < e.prev)) e.prev = r.prevEntrega;
+    }
+    return [...m.values()].map((e) => ({ ...e, ocorTxt: [...e.ocor].join(" · "), agenda: e.ags.size ? Math.min(...e.ags) : null, agendaN: e.ags.size, progPrev: !e.ags.size && e.prog.size ? Math.min(...e.prog) : null }));
+  }, [list]);
+  const sorted = useMemo(() => {
+    const dir = ord.dir === "asc" ? 1 : -1;
+    const val = (e) => ord.key === "cte" ? e.cte : ord.key === "cli" ? e.cli : ord.key === "fil" ? e.fil : ord.key === "ocor" ? e.ocorTxt : ord.key === "agenda" ? (has(e.agenda) ? e.agenda : e.progPrev) : e[ord.key];
+    return [...ctes].sort((a, b) => {
+      const x = val(a), y = val(b);
+      if (!has(x)) return has(y) ? 1 : 0; // vazios sempre no fim
+      if (!has(y)) return -1;
+      const c = typeof x === "string" ? String(x).localeCompare(String(y), "pt-BR", { numeric: true }) : x - y;
+      return c * dir || (b.dias ?? -1) - (a.dias ?? -1) || String(a.cte).localeCompare(String(b.cte), "pt-BR", { numeric: true });
+    });
+  }, [ctes, ord]);
+  const totValor = useMemo(() => ctes.reduce((a, e) => a + e.valor, 0), [ctes]);
+  const arrow = (k) => (ord.key === k ? (ord.dir === "asc" ? " ▲" : " ▼") : "");
+  const sortBy = (k) => setOrd((p) => (p.key === k ? { key: k, dir: p.dir === "asc" ? "desc" : "asc" } : { key: k, dir: k === "cte" || k === "cli" || k === "fil" || k === "ocor" ? "asc" : "desc" }));
+  const th = (k, label) => <th><button type="button" onClick={() => sortBy(k)}>{label}{arrow(k)}</button></th>;
+  const shown = sorted.slice(0, lim);
+  return <div className="dev-cte-box">
+    <strong className="dev-detail-title">{title} · {numberInt.format(sorted.length)} CTe(s) · {devMoney0.format(totValor)}</strong>
+    <div className="dev-cte-scroll tall">
+      <table className="dev-tb dev-cte-tb dev-cte-wide">
+        <thead><tr>{th("cte", "CTe")}{th("cli", "Cliente")}{th("fil", "Filial")}{th("nf", "NFs")}{th("valor", "Valor")}{th("dias", "Dias na filial")}{th("ocor", "Ocorrência")}{th("prev", "Previsão")}{th("agenda", "Agenda / entrega")}</tr></thead>
+        <tbody>
+          {shown.map((e) => { const ag = has(e.agenda) ? e.agenda : e.progPrev; const past = has(ag) && ag < todayOff;
+            return <tr key={e.ck}>
+              <td>{e.cte}</td><td title={e.cliNome}>{e.cli}</td><td>{e.fil || "—"}</td><td>{numberInt.format(e.nf)}</td><td>{devMoneyShort(e.valor)}</td><td>{has(e.dias) ? e.dias : "—"}</td>
+              <td className="dev-oc-cell" title={e.ocorTxt}>{e.ocorTxt}</td>
+              <td>{has(e.prev) ? devDateBR(e.prev) : "—"}</td>
+              <td className={past ? "dev-bad-text" : ""} title={past ? "Data já passou" : ""}>{has(ag) ? <>{devDateBR(ag)}{e.agendaN > 1 && <small> +{e.agendaN - 1}</small>}{!has(e.agenda) && <small> prev.</small>}</> : "—"}</td>
+            </tr>; })}
+          {shown.length === 0 && <tr><td colSpan={9}>Nenhum conhecimento para os filtros atuais.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    {sorted.length > lim && <div className="dev-cte-more"><button type="button" className="secondary-action" onClick={() => setLim((l) => l + PAGE)}>Mostrar mais {numberInt.format(Math.min(PAGE, sorted.length - lim))} · restam {numberInt.format(sorted.length - lim)}</button></div>}
+  </div>;
+}
+
 function DevBulkAssign({ n, onApply }) {
   const [v, setV] = useState("");
   const go = () => { const t = v.trim(); if (!t) return; onApply(t); setV(""); };
@@ -4849,7 +4924,7 @@ function AnaliseDevolucoes() {
   const [f, setF] = useState(DEV_EMPTY_FILTER);
   const [q, setQ] = useState("");
   const [fils, setFils] = useState(["GRU"]); // filiais selecionadas (vazio = todas)
-  const [ocorOpen, setOcorOpen] = useState(() => new Set([DEV_SEM_OCOR]));
+  const [ocorOpen, setOcorOpen] = useState(() => new Set());
   const [bulkFrom, setBulkFrom] = useState(DEV_SEM_RESP);
   const [bulkTo, setBulkTo] = useState("");
   const [rankBy, setRankBy] = useState("cte");
@@ -4859,6 +4934,7 @@ function AnaliseDevolucoes() {
   const [showSum, setShowSum] = useState(false);
   const [copied, setCopied] = useState(false);
   const bulkRef = useRef(null);
+  const ocorRef = useRef(null);
   useEffect(() => { document.body.classList.toggle("dev-printing", showSum); return () => document.body.classList.remove("dev-printing"); }, [showSum]);
   const [expanded, setExpanded] = useState(() => new Set());
   const [sort, setSort] = useState({ key: "nf", dir: "desc" });
@@ -5145,6 +5221,12 @@ function AnaliseDevolucoes() {
 
   function toggleFacet(key, value) { setF((p) => ({ ...p, [key]: p[key].includes(value) ? p[key].filter((x) => x !== value) : [...p[key], value] })); }
   function setFacet(key, values) { setF((p) => ({ ...p, [key]: devSame(p[key], values) ? [] : values })); }
+  /* Clique num indicador de ocorrência (fora do bloco do topo): aplica o filtro e leva até a lista de conhecimentos. */
+  function pickOcor(values) {
+    const already = devSame(f.ocor, values);
+    setFacet("ocor", values);
+    if (!already) setTimeout(() => ocorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  }
   function toggleSort(key) { setSort((p) => p.key === key ? { key, dir: p.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "cli" || key === "cat" || key === "resp" ? "asc" : "desc" }); }
   function toggleExpanded(g) { setExpanded((p) => { const n = new Set(p); if (n.has(g)) n.delete(g); else n.add(g); return n; }); }
   function clearAll() { setF(DEV_EMPTY_FILTER()); setQ(""); }
@@ -5152,9 +5234,9 @@ function AnaliseDevolucoes() {
   const activeChips = DEV_FACETS.flatMap((fc) => f[fc.key].map((v) => ({ key: fc.key, label: fc.label, value: v })));
 
   function exportRows() {
-    const header = ["Cliente (razão social)", "CNPJ destinatário", "Grupo Cliente", "Categoria", "Responsável", "Filial atual", "Tipo CTe", "Nº CTe", "Nº NF", "Dt. emissão NF", "Idade da NF", "Dias na filial", "Período na filial", "Status entrega", "Previsão entrega", "Ocorrência", "Remetente", "CNPJ remetente", "Cidade destino", "Volumes", "Peso (kg)", "Valor NF"];
+    const header = ["Cliente (razão social)", "CNPJ destinatário", "Grupo Cliente", "Categoria", "Responsável", "Filial atual", "Tipo CTe", "Nº CTe", "Nº NF", "Dt. emissão NF", "Idade da NF", "Dias na filial", "Período na filial", "Status entrega", "Previsão entrega", "Agenda / entrega (agendamento)", "Ocorrência", "Remetente", "CNPJ remetente", "Cidade destino", "Volumes", "Peso (kg)", "Valor NF"];
     const iso = (o) => (o === null || o === undefined ? "" : formatDatePtBR(dayOffsetToISO(o)));
-    const body = rows.map((r) => [r.cliNome, r.cnpjDest, r.grupo, r.cat, r.resp || DEV_SEM_RESP, r.filAtual, r.tipoCte, r.cte, r.nf, iso(r.dtNf), r.faixa, r.dias ?? "", r.perm, r.statusEntrega, iso(r.prevEntrega), r.ocorLabel, r.nomeRem, r.cnpjRem, r.cidade, r.volume, r.peso, r.valor]);
+    const body = rows.map((r) => [r.cliNome, r.cnpjDest, r.grupo, r.cat, r.resp || DEV_SEM_RESP, r.filAtual, r.tipoCte, r.cte, r.nf, iso(r.dtNf), r.faixa, r.dias ?? "", r.perm, r.statusEntrega, iso(r.prevEntrega), iso(r.agendamento), r.ocorLabel, r.nomeRem, r.cnpjRem, r.cidade, r.volume, r.peso, r.valor]);
     const ws = XLSX.utils.aoa_to_sheet([header, ...body]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Devoluções");
@@ -5169,9 +5251,9 @@ function AnaliseDevolucoes() {
     { label: "Valor das NFs", value: devMoney0.format(tot.valor), sub: "soma Total Nota Fiscais" },
     { label: "Vencidas", value: numberInt.format(tot.venc), sub: `${devPct(tot.venc, tot.nf)} das NFs`, onClick: () => setFacet("statusEntrega", ["Vencido"]), active: devSame(f.statusEntrega, ["Vencido"]), tone: "bad" },
     { label: "Vencem hoje / amanhã", value: numberInt.format(tot.hoje + tot.amanha), sub: `${numberInt.format(tot.hoje)} hoje · ${numberInt.format(tot.amanha)} amanhã`, onClick: () => setFacet("statusEntrega", ["Vence Hoje", "Vence Amanhã"]), active: devSame(f.statusEntrega, ["Vence Hoje", "Vence Amanhã"]) },
-    { label: "Aguardando agendamento", value: numberInt.format(tot.ag), sub: `${devPct(tot.ag, tot.nf)} das NFs`, onClick: () => setFacet("ocor", [DEV_AG]), active: devSame(f.ocor, [DEV_AG]), tone: "bad" },
+    { label: "Aguardando agendamento", value: numberInt.format(tot.ag), sub: `${devPct(tot.ag, tot.nf)} das NFs`, onClick: () => pickOcor([DEV_AG]), active: devSame(f.ocor, [DEV_AG]), tone: "bad" },
     { label: "CTes +90 dias na filial", value: numberInt.format(tot.cte90), sub: `${devPct(tot.cte90, tot.cte)} dos CTes`, onClick: () => setFacet("perm", ["Acima de 90 dias"]), active: devSame(f.perm, ["Acima de 90 dias"]), tone: "bad" },
-    { label: "Sem ocorrência", value: numberInt.format(tot.semOcor), sub: `${devPct(tot.semOcor, tot.nf)} das NFs · sem tratativa`, onClick: () => setFacet("ocor", [DEV_SEM_OCOR]), active: devSame(f.ocor, [DEV_SEM_OCOR]), tone: tot.semOcor ? "bad" : "" },
+    { label: "Sem ocorrência", value: numberInt.format(tot.semOcor), sub: `${devPct(tot.semOcor, tot.nf)} das NFs · sem tratativa`, onClick: () => pickOcor([DEV_SEM_OCOR]), active: devSame(f.ocor, [DEV_SEM_OCOR]), tone: tot.semOcor ? "bad" : "" },
     { label: "Dias médios na filial", value: tot.dias === null ? "—" : number.format(tot.dias), sub: "desde a chegada em GRU/filial" },
     { label: "Sem responsável", value: numberInt.format(semRespClientes), sub: "cliente(s) a definir", onClick: () => setFacet("resp", [DEV_SEM_RESP]), active: devSame(f.resp, [DEV_SEM_RESP]), tone: semRespClientes ? "bad" : "" },
   ];
@@ -5184,6 +5266,8 @@ function AnaliseDevolucoes() {
   }, [rows]);
   const maxOcor = ocorFunnel.reduce((m, o) => Math.max(m, o.nf), 1);
   const permBase = permCards.reduce((a, b) => a + b.cte, 0) || 1;
+  /* Período(s) clicado(s): só os cartões que se enquadram; a barra de % continua inteira para poder trocar de período. */
+  const permShown = useMemo(() => (f.perm.length ? permCards.filter((b) => f.perm.includes(b.label)) : permCards), [permCards, f.perm]);
   const cols = [["cli", "Cliente"], ["cat", "Categoria"], ["resp", "Responsável"], ["cte", "CTes"], ["nf", "NFs"], ["vol", "Volumes"], ["valor", "Valor NF"], ["pctVenc", "Vencidas"], ["ag", "Aguard. agend."], ["cte90", "+90 dias"], ["dias", "Dias na filial"]];
 
   return <main className="client-page diag-page dev-page">
@@ -5260,6 +5344,30 @@ function AnaliseDevolucoes() {
       <PdKpi tone="warn" label="NFs vencidas" value={numberInt.format(tot.venc)} sub={`${devPct(tot.venc, tot.nf)} das NFs · ${numberInt.format(tot.hoje + tot.amanha)} vencem hoje/amanhã`} onClick={() => setFacet("statusEntrega", ["Vencido"])} active={devSame(f.statusEntrega, ["Vencido"])} />
       <PdMeta pct={pdP(agingFil.a, (agingFil.a + agingFil.b + agingFil.c))} label="CTes até 30 dias" title="Dentro do prazo" metaKey="dev_prazo" metas={metas} setMeta={setMeta} admin={isAdminP} note="CTes com até 30 dias na filial ÷ CTes com chegada registrada" />
     </div>
+    <section className="client-table-card dev-ocor-top" ref={ocorRef}>
+      <div className="client-toolbar"><div><strong>Ocorrências</strong><small>NFs e valor por tipo · clique na ocorrência para listar todos os conhecimentos dela · "+" mostra os clientes · "sem ocorrência" = sem tratativa registrada</small></div>
+        {f.ocor.length > 0 && <div className="client-filters"><button type="button" onClick={() => setF((p) => ({ ...p, ocor: [] }))}>Limpar ocorrência</button></div>}</div>
+      <div className="dev-ocor-grid">
+        <div className="dev-oc-list">
+          {ocorFunnel.map((o) => { const open = ocorOpen.has(o.label); return <div key={o.label} className={`dev-oc ${f.ocor.includes(o.label) ? "active" : ""} ${o.label === DEV_SEM_OCOR ? "dev-oc-warn" : ""}`}>
+            <div className="dev-oc-row">
+              <button type="button" className="dev-expand" aria-expanded={open} aria-label={`${open ? "Recolher" : "Expandir"} clientes de ${o.label}`} onClick={() => setOcorOpen((p) => { const n = new Set(p); if (n.has(o.label)) n.delete(o.label); else n.add(o.label); return n; })}>{open ? "−" : "+"}</button>
+              <button type="button" className="dev-oc-name" aria-pressed={f.ocor.includes(o.label)} onClick={() => toggleFacet("ocor", o.label)} title="Listar os conhecimentos desta ocorrência">{o.label}{o.label === DEV_SEM_OCOR && <em>sem tratativa</em>}</button>
+              <span className="dev-funnel-track"><i style={{ width: `${Math.max(2, Math.round((o.nf / maxOcor) * 100))}%` }} /></span>
+              <b>{numberInt.format(o.nf)}</b><small>{devMoney0.format(o.valor)}</small>
+            </div>
+            {open && <DevClientBox clis={devClientList(o.list, clientes, clientMetric)} activeKeys={f.cli} onPick={(k) => setFacet("cli", [k])} />}
+          </div>; })}
+          {ocorFunnel.length === 0 && <div className="empty-client-state">Nenhuma ocorrência para os filtros atuais.</div>}
+        </div>
+        <div className="dev-ocor-right">
+          {f.ocor.length > 0
+            ? <DevCteList list={rows} todayOff={todayOff} title={`Conhecimentos · ${f.ocor.join(", ")}`} />
+            : <div className="empty-client-state">Clique em uma ocorrência (ex.: Aguardando agendamento) para listar todos os conhecimentos dela. Em ENTREGA PROGRAMADA aparece a data de entrega/agenda.</div>}
+        </div>
+      </div>
+    </section>
+
     <div className="pd-row two">
       <section className="client-table-card"><div className="client-toolbar"><div><strong>Permanência por filial atual</strong><small>cada barra = 100% dos CTes da filial · verde até 30 dias · âmbar 31 a 60 · vermelho acima de 60 · tracejado = meta · quantidade abaixo</small></div></div>
         <PdCols items={agingFil.list.map((x) => ({ label: x.fil, parts: [{ name: "Até 30 dias", v: x.a, tone: "ok" }, { name: "31 a 60", v: x.b, tone: "warn" }, { name: "Acima de 60", v: x.c, tone: "bad" }] }))} metaPct={metas.dev_prazo} metaLabel={`meta ${pdF(metas.dev_prazo)}`} /></section>
@@ -5351,9 +5459,9 @@ function AnaliseDevolucoes() {
       </table></div>
     </section>
 
-    <div className="dev-duo">
+    <div className="dev-duo single">
       <section className="client-table-card">
-        <div className="client-toolbar"><div><strong>Permanência na filial</strong><small>dias desde a chegada · clique no período para filtrar · clique em um cliente para ver os períodos em % e a relação dos CTes</small></div>
+        <div className="client-toolbar"><div><strong>Permanência na filial</strong><small>dias desde a chegada · clique no período (ou no %) para ver só os conhecimentos dele · clique em um cliente para ver os períodos em % e a relação dos CTes</small></div>
           <div className="dev-rank" role="group" aria-label="Ordenar clientes por"><span className="dev-scope-label">Clientes por</span>{[["cte", "CTes"], ["vol", "Volumes"], ["valor", "Valor"]].map(([k, l]) => <button key={k} type="button" aria-pressed={rankBy === k} className={`dev-chip ${rankBy === k ? "active" : ""}`} onClick={() => setRankBy(k)}>{l}</button>)}</div>
         </div>
         <div className="dev-stack" role="group" aria-label="Distribuição dos CTes por período">
@@ -5361,7 +5469,7 @@ function AnaliseDevolucoes() {
         </div>
         <div className="dev-stack-legend">{permCards.filter((b) => b.cte > 0).map((b) => <span key={b.label}><i className={`dev-pb ${devPb(b.tone)}`} />{b.label} · {devPct(b.cte, permBase)}</span>)}</div>
         {cliSel && <DevClienteCtes nome={cliSelNome} listPerm={cliListPerm} listCtes={rows} perms={f.perm} onPerm={(l) => toggleFacet("perm", l)} onClose={() => setF((p) => ({ ...p, cli: [], perm: [] }))} />}
-        {permCards.map((b) => <div key={b.label} className={`dev-perm ${devPb(b.tone)} ${f.perm.includes(b.label) ? "active" : ""}`}>
+        {permShown.map((b) => <div key={b.label} className={`dev-perm ${devPb(b.tone)} ${f.perm.includes(b.label) ? "active" : ""}`}>
           <button type="button" className="dev-perm-head" aria-pressed={f.perm.includes(b.label)} onClick={() => toggleFacet("perm", b.label)} title="Filtrar por este período">
             <strong>{b.label}</strong>
             <span className="dev-perm-kpi"><b>{numberInt.format(b.cte)}</b>CTes</span>
@@ -5373,23 +5481,9 @@ function AnaliseDevolucoes() {
           <DevClientBox clis={b.clis} activeKeys={f.cli} onPick={(k) => setFacet("cli", [k])} />
         </div>)}
         {permCards.length === 0 && <div className="empty-client-state">Nenhum período para os filtros atuais.</div>}
+        {f.perm.length > 0 && !cliSel && <DevCteList list={rows} todayOff={todayOff} title={`Conhecimentos · ${f.perm.join(", ")}`} />}
       </section>
 
-      <section className="client-table-card">
-        <div className="client-toolbar"><div><strong>Ocorrências</strong><small>NFs e valor por tipo · clique no nome para filtrar · "+" mostra os clientes de cada ocorrência · "sem ocorrência" = sem tratativa registrada</small></div></div>
-        <div className="dev-oc-list">
-          {ocorFunnel.map((o) => { const open = ocorOpen.has(o.label); return <div key={o.label} className={`dev-oc ${f.ocor.includes(o.label) ? "active" : ""} ${o.label === DEV_SEM_OCOR ? "dev-oc-warn" : ""}`}>
-            <div className="dev-oc-row">
-              <button type="button" className="dev-expand" aria-expanded={open} aria-label={`${open ? "Recolher" : "Expandir"} clientes de ${o.label}`} onClick={() => setOcorOpen((p) => { const n = new Set(p); if (n.has(o.label)) n.delete(o.label); else n.add(o.label); return n; })}>{open ? "−" : "+"}</button>
-              <button type="button" className="dev-oc-name" aria-pressed={f.ocor.includes(o.label)} onClick={() => toggleFacet("ocor", o.label)} title="Filtrar por esta ocorrência">{o.label}{o.label === DEV_SEM_OCOR && <em>sem tratativa</em>}</button>
-              <span className="dev-funnel-track"><i style={{ width: `${Math.max(2, Math.round((o.nf / maxOcor) * 100))}%` }} /></span>
-              <b>{numberInt.format(o.nf)}</b><small>{devMoney0.format(o.valor)}</small>
-            </div>
-            {open && <DevClientBox clis={devClientList(o.list, clientes, clientMetric)} activeKeys={f.cli} onPick={(k) => setFacet("cli", [k])} />}
-          </div>; })}
-          {ocorFunnel.length === 0 && <div className="empty-client-state">Nenhuma ocorrência para os filtros atuais.</div>}
-        </div>
-      </section>
     </div>
 
     <section className="client-table-card dev-mx">
