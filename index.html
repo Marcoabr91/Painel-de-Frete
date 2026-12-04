@@ -902,6 +902,20 @@ button.dev-top-row:hover { background: var(--muted); }
 .dev-oc-row b { text-align: right; font-variant-numeric: tabular-nums; }
 .dev-oc-row small { color: var(--muted-foreground); text-align: right; font-size: 10px; }
 .dev-ocor-top { margin-bottom: 10px; }
+.hr-bands { margin-bottom: 10px; }
+.hr-band-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 4px; }
+.hr-band { display: flex; flex-direction: column; gap: 2px; text-align: left; border: 1px solid var(--border); border-left: 4px solid var(--pb); background: var(--card); color: var(--foreground); padding: 8px 12px; cursor: pointer; font: inherit; }
+.hr-band:hover { filter: brightness(0.98); }
+.hr-band.active { outline: 2px solid var(--foreground); outline-offset: -2px; }
+.hr-band > span { font-size: 11px; font-weight: 700; }
+.hr-band > b { font: 700 24px 'IBM Plex Mono', monospace; line-height: 1.1; }
+.hr-band > small { color: var(--muted-foreground); font-size: 10px; }
+.hr-plates-box { margin-bottom: 10px; }
+.hr-plates { display: flex; flex-wrap: wrap; gap: 4px; max-height: 190px; overflow: auto; padding: 8px 0 4px; }
+.hr-plate { border: 1px solid var(--border); border-left: 3px solid #e88a2e; background: var(--card); color: var(--foreground); padding: 2px 7px; font: 600 11px 'IBM Plex Mono', monospace; cursor: pointer; }
+.hr-plate.ok { border-left-color: #2f9e5f; }
+.hr-plate:hover { background: var(--muted); }
+.hr-plate small { margin-left: 5px; color: var(--muted-foreground); font-weight: 400; font-size: 10px; }
 .dev-ocor-grid { display: grid; grid-template-columns: minmax(380px, 0.9fr) minmax(0, 2fr); gap: 12px; align-items: start; }
 .dev-ocor-grid .dev-oc-list { max-height: 480px; border-bottom: 1px solid var(--border); }
 .dev-ocor-right { min-width: 0; }
@@ -3399,10 +3413,18 @@ function bfViagClass(t) {
   if (hD) return { s: "transito", m: `A caminho de ${d} vindo de ${o} · sem chegada real` };
   return { s: "transito", m: ch ? `Destino ${d} (outra filial) · chegou lá, ainda não voltou para GRU` : `Destino ${d} (outra filial) · em trânsito, sem chegada real` };
 }
+/* Períodos do Relatório de viagens: dias desde a última movimentação da carreta =
+   hoje − (chegada real; se ainda não chegou, saída real; senão, data da viagem). */
+const BF_BANDS = [["Até 10 dias", 0, 10, "pb0"], ["11 a 15 dias", 11, 15, "pb1"], ["16 a 30 dias", 16, 30, "pb2"], ["Acima de 30 dias", 31, 99999, "pb5"]];
+function bfDiasMov(r) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(r.ch || r.sa || r.dt || ""); if (!m) return null;
+  const n = new Date(); return Math.max(0, Math.round((Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 864e5));
+}
+const bfBandOf = (d) => (d === null ? "" : (BF_BANDS.find(([, a, b]) => d >= a && d <= b) || [""])[0]);
 function ViagensRel() {
   const [viag, setViag] = useState(() => lsLoad("buffer_viag"));
   const [err, setErr] = useState(null); const [busy, setBusy] = useState("");
-  const [fS, setFS] = useState("todas"); const [q, setQ] = useState(""); const [fD, setFD] = useState(""); const [fCh, setFCh] = useState("todas");
+  const [fS, setFS] = useState("todas"); const [q, setQ] = useState(""); const [fD, setFD] = useState(""); const [fCh, setFCh] = useState("todas"); const [fB, setFB] = useState([]);
   const ref = useRef(null); const admin = useIsAdmin();
   useEffect(() => {
     let off = false;
@@ -3420,14 +3442,20 @@ function ViagensRel() {
     } catch (ex) { setErr(ex instanceof Error ? ex.message : "Não foi possível ler o relatório de viagens."); }
     finally { setBusy(""); e.target.value = ""; }
   }
-  const all = useMemo(() => { if (!viag || !viag.map) return []; return Object.entries(viag.map).map(([placa, t]) => { const c = bfViagClass(t); return { placa, nr: t[0], o: t[1], d: t[2], sa: t[3], ch: t[4], st: t[5], dt: t[6] || (t[3] || "").slice(0, 10), s: c.s, m: c.m }; }).sort((a, b) => (a.s === b.s ? 0 : a.s === "gru" ? -1 : 1) || (b.dt || "").localeCompare(a.dt || "") || a.placa.localeCompare(b.placa)); }, [viag]);
+  const all = useMemo(() => { if (!viag || !viag.map) return []; return Object.entries(viag.map).map(([placa, t]) => { const c = bfViagClass(t); return { placa, nr: t[0], o: t[1], d: t[2], sa: t[3], ch: t[4], st: t[5], dt: t[6] || (t[3] || "").slice(0, 10), s: c.s, m: c.m }; }).map((r) => { const dias = bfDiasMov(r); return { ...r, dias, per: bfBandOf(dias) }; }).sort((a, b) => (a.s === b.s ? 0 : a.s === "gru" ? -1 : 1) || (b.dt || "").localeCompare(a.dt || "") || a.placa.localeCompare(b.placa)); }, [viag]);
   const dests = useMemo(() => [...new Set(all.map((r) => r.d))].sort(), [all]);
-  const rows = useMemo(() => { const k = q.trim().toUpperCase(); return all.filter((r) => (fS === "todas" || r.s === fS) && (!fD || r.d === fD) && (fCh === "todas" || (fCh === "com" ? !!r.ch : !r.ch)) && (!k || r.placa.includes(k))); }, [all, fS, fD, fCh, q]);
+  const baseSemPer = useMemo(() => { const k = q.trim().toUpperCase(); return all.filter((r) => (fS === "todas" || r.s === fS) && (!fD || r.d === fD) && (fCh === "todas" || (fCh === "com" ? !!r.ch : !r.ch)) && (!k || r.placa.includes(k))); }, [all, fS, fD, fCh, q]);
+  const rows = useMemo(() => (fB.length ? baseSemPer.filter((r) => fB.includes(r.per)) : baseSemPer), [baseSemPer, fB]);
+  /* períodos: contam sobre os demais filtros (menos o próprio período), para dar para trocar de período */
+  const bands = useMemo(() => BF_BANDS.map(([label, , , pb]) => { const it = baseSemPer.filter((r) => r.per === label); const g = it.filter((r) => r.s === "gru").length; return { label, pb, n: it.length, g, t: it.length - g }; }), [baseSemPer]);
+  const bandBase = bands.reduce((a, b) => a + b.n, 0) || 1;
+  const toggleBand = (l) => setFB((p) => (p.includes(l) ? p.filter((x) => x !== l) : [...p, l]));
+  const filtroTxt = [fS !== "todas" && (fS === "gru" ? "Em GRU" : "Em trânsito"), fCh !== "todas" && (fCh === "com" ? "Com chegada real" : "Sem chegada real"), fD && `Destino ${fD}`, ...fB, q.trim() && `Placa “${q.trim().toUpperCase()}”`].filter(Boolean).join(" · ");
   const nG = all.filter((r) => r.s === "gru").length, nT = all.length - nG, nSem = all.filter((r) => !r.ch).length;
   function exportar() {
     const wb = XLSX.utils.book_new();
-    const aoa = [["Placa (carreta)", "Data da viagem", "Nº viagem", "Origem", "Destino", "Saída real", "Chegada real", "Status da viagem", "Situação", "Critério"], ...rows.map((r) => [r.placa, bfDMY(r.dt), r.nr, r.o, r.d, r.sa ? `${bfDMY(r.sa)} ${bfHM(r.sa)}` : "", r.ch ? `${bfDMY(r.ch)} ${bfHM(r.ch)}` : "", r.st, r.s === "gru" ? "Em GRU" : "Em trânsito", r.m])];
-    const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [14, 14, 10, 8, 8, 17, 17, 14, 12, 70].map((w) => ({ wch: w }));
+    const aoa = [["Placa (carreta)", "Data da viagem", "Nº viagem", "Origem", "Destino", "Saída real", "Chegada real", "Status da viagem", "Situação", "Dias desde a última movimentação", "Período", "Critério"], ...rows.map((r) => [r.placa, bfDMY(r.dt), r.nr, r.o, r.d, r.sa ? `${bfDMY(r.sa)} ${bfHM(r.sa)}` : "", r.ch ? `${bfDMY(r.ch)} ${bfHM(r.ch)}` : "", r.st, r.s === "gru" ? "Em GRU" : "Em trânsito", r.dias ?? "", r.per, r.m])];
+    const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [14, 14, 10, 8, 8, 17, 17, 14, 12, 14, 16, 70].map((w) => ({ wch: w }));
     XLSX.utils.book_append_sheet(wb, ws, "Relatorio viagens"); const d = new Date();
     XLSX.writeFile(wb, `Relatorio_viagens_${d.getFullYear()}${devPad2(d.getMonth() + 1)}${devPad2(d.getDate())}.xlsx`);
   }
@@ -3448,16 +3476,30 @@ function ViagensRel() {
         <PdKpi tone="warn" label="Em trânsito" value={numberInt.format(nT)} sub={`${pdF(pdP(nT, all.length))} das carretas`} onClick={() => setFS(fS === "transito" ? "todas" : "transito")} active={fS === "transito"} />
         <PdKpi tone="bad" label="Última viagem sem chegada real" value={numberInt.format(nSem)} sub={`${pdF(pdP(nSem, all.length))} · viagem ainda aberta`} onClick={() => setFCh(fCh === "sem" ? "todas" : "sem")} active={fCh === "sem"} />
       </div>
+      <section className="client-table-card bf-card hr-bands">
+        <div className="client-toolbar"><div><strong>Dias desde a última movimentação</strong><small>chegada real (ou saída / data da viagem, se ainda não chegou) até hoje · clique no período ou no % para mostrar só as placas dele</small></div>
+          {fB.length > 0 && <div className="client-filters"><button type="button" onClick={() => setFB([])}>Limpar período</button></div>}</div>
+        <div className="dev-stack" role="group" aria-label="Distribuição das carretas por período">
+          {bands.filter((b) => b.n > 0).map((b) => <button key={b.label} type="button" aria-pressed={fB.includes(b.label)} className={`${b.pb} ${fB.includes(b.label) ? "active" : ""}`} style={{ flexGrow: b.n }} title={`${b.label}: ${numberInt.format(b.n)} carretas (${devPct(b.n, bandBase)})`} onClick={() => toggleBand(b.label)}>{b.n / bandBase >= 0.07 ? devPct(b.n, bandBase) : ""}</button>)}
+        </div>
+        <div className="dev-stack-legend">{bands.filter((b) => b.n > 0).map((b) => <span key={b.label}><i className={`dev-pb ${b.pb}`} />{b.label} · {numberInt.format(b.n)} ({devPct(b.n, bandBase)})</span>)}</div>
+        <div className="hr-band-grid">{(fB.length ? bands.filter((b) => fB.includes(b.label)) : bands).map((b) => <button key={b.label} type="button" aria-pressed={fB.includes(b.label)} className={`hr-band ${b.pb} ${fB.includes(b.label) ? "active" : ""}`} onClick={() => toggleBand(b.label)}>
+          <span>{b.label}</span><b>{numberInt.format(b.n)}</b><small>carretas · {devPct(b.n, bandBase)}</small><small>{numberInt.format(b.g)} em GRU · {numberInt.format(b.t)} em trânsito</small></button>)}</div>
+      </section>
       <div className="client-toolbar bf-filters">
         <div className="hr-tabs">{[["todas", "Todas"], ["gru", "Em GRU"], ["transito", "Em trânsito"]].map(([k, l]) => <button key={k} type="button" className={`hr-tab ${fS === k ? "on" : ""}`} onClick={() => setFS(k)}>{l}</button>)}</div>
         <label className="hr-dia">Destino <select value={fD} onChange={(e) => setFD(e.target.value)}><option value="">Todos</option>{dests.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
         <label className="hr-dia">Chegada real <select value={fCh} onChange={(e) => setFCh(e.target.value)}><option value="todas">Todas</option><option value="com">Com chegada real</option><option value="sem">Sem chegada real</option></select></label>
         <input className="eq-search" placeholder="Buscar placa…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
+      {filtroTxt && <section className="client-table-card bf-card hr-plates-box"><div className="client-toolbar"><div><strong>Placas · {filtroTxt} · {numberInt.format(rows.length)}</strong><small>verde = em GRU · laranja = em trânsito · número = dias desde a última movimentação · clique na placa para ver a viagem</small></div></div>
+        <div className="hr-plates">{rows.slice(0, 800).map((r) => <button key={r.placa} type="button" className={`hr-plate ${r.s === "gru" ? "ok" : ""}`} title={`${r.o} → ${r.d} · ${r.per || "sem data"}`} onClick={() => setQ(r.placa)}>{r.placa}<small>{r.dias === null ? "—" : `${r.dias}d`}</small></button>)}
+          {!rows.length && <span className="bf-empty">Nenhuma placa com esses filtros.</span>}</div>
+        {rows.length > 800 && <small className="bf-tag">Mostrando 800 de {numberInt.format(rows.length)} placas · a tabela abaixo e o Excel trazem todas.</small>}</section>}
       <section className="client-table-card bf-card"><div className="client-toolbar"><div><strong>Placas × última viagem · {numberInt.format(rows.length)} de {numberInt.format(all.length)}</strong><small>Em GRU = origem e destino GRU/EXA, ou qualquer origem chegando em GRU/EXA com chegada real · destino em outra filial = em trânsito</small></div></div>
-        <div className="diag-scroll hr-scroll tall"><table className="bf-tbl hr-small"><thead><tr><th>Placa</th><th>Data da viagem</th><th>Viagem</th><th>Origem → Destino</th><th>Saída real</th><th>Chegada real</th><th>Status</th><th>Situação</th><th>Critério</th></tr></thead>
-          <tbody>{rows.slice(0, 400).map((r) => <tr key={r.placa} className={r.s === "gru" ? "" : "hr-lote"}><td><b>{r.placa}</b></td><td>{bfDMY(r.dt)}</td><td>{r.nr}</td><td>{r.o} → <b>{r.d}</b></td><td>{r.sa ? `${bfDM(r.sa)} ${bfHM(r.sa)}` : "—"}</td><td>{r.ch ? <b>{`${bfDM(r.ch)} ${bfHM(r.ch)}`}</b> : <span className="bf-tag">sem chegada</span>}</td><td>{r.st}</td><td><span className={`bf-chip ${r.s === "gru" ? "ok" : "bad"}`}>{r.s === "gru" ? "Em GRU" : "Em trânsito"}</span></td><td>{r.m}</td></tr>)}
-            {!rows.length && <tr><td colSpan={9} className="bf-empty">Nenhuma placa com esses filtros.</td></tr>}</tbody></table></div>
+        <div className="diag-scroll hr-scroll tall"><table className="bf-tbl hr-small"><thead><tr><th>Placa</th><th>Data da viagem</th><th>Viagem</th><th>Origem → Destino</th><th>Saída real</th><th>Chegada real</th><th>Status</th><th>Situação</th><th>Dias</th><th>Critério</th></tr></thead>
+          <tbody>{rows.slice(0, 400).map((r) => <tr key={r.placa} className={r.s === "gru" ? "" : "hr-lote"}><td><b>{r.placa}</b></td><td>{bfDMY(r.dt)}</td><td>{r.nr}</td><td>{r.o} → <b>{r.d}</b></td><td>{r.sa ? `${bfDM(r.sa)} ${bfHM(r.sa)}` : "—"}</td><td>{r.ch ? <b>{`${bfDM(r.ch)} ${bfHM(r.ch)}`}</b> : <span className="bf-tag">sem chegada</span>}</td><td>{r.st}</td><td><span className={`bf-chip ${r.s === "gru" ? "ok" : "bad"}`}>{r.s === "gru" ? "Em GRU" : "Em trânsito"}</span></td><td>{r.dias === null ? "—" : r.dias}</td><td>{r.m}</td></tr>)}
+            {!rows.length && <tr><td colSpan={10} className="bf-empty">Nenhuma placa com esses filtros.</td></tr>}</tbody></table></div>
         {rows.length > 400 && <small className="bf-tag">Mostrando 400 de {numberInt.format(rows.length)} · use os filtros ou extraia o Excel para ver todas.</small>}</section>
     </>}
   </div>;
