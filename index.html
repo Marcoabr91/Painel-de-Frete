@@ -3331,8 +3331,10 @@ function bfParseBase(wb) {
   const ix = (n) => H.indexOf(n);
   const iP = ix("NR_PLACA_VEICULOS"), iF = ix("IDENT_VEICULOS"), iT = ix("MOT. BLOQUEIO"), iD = ix("DT_BLOQUEIO"), iC = ix("DS_VEICULOS_CLASSE"), iPr = ix("DT_VALIDADE_CONTROLE_PRAGAS");
   if (iP < 0) throw new Error('Coluna "NR_PLACA_VEICULOS" não encontrada na aba Analise Frota.');
-  const out = [];
+  const out = [], fm = {};
   rows.slice(hi + 1).forEach((r) => {
+    const pl = bfTrim(r[iP]).toUpperCase().replace(/[^A-Z0-9]/g, ""), fr = bfTrim(iF >= 0 ? r[iF] : "").replace(/\.0$/, "");
+    if (pl && fr) fm[pl] = fr; /* frota de toda placa da planilha, com ou sem bloqueio (usada no Relatório de viagens) */
     const m = bfTrim(r[iT]);
     if (!m) return;
     out.push({ p: bfTrim(r[iP]).toUpperCase(), f: bfTrim(iF >= 0 ? r[iF] : "").replace(/\.0$/, ""), cl: bfTrim(iC >= 0 ? r[iC] : ""), dt: bfDT(iD >= 0 ? r[iD] : "").slice(0, 10), m: m.slice(0, 400), pr: bfDT(iPr >= 0 ? r[iPr] : "").slice(0, 10) });
@@ -3357,7 +3359,7 @@ function bfParseBase(wb) {
       });
     }
   }
-  return { rows: out, cp, cpCount, hasCp: !!sCp };
+  return { rows: out, cp, cpCount, hasCp: !!sCp, fm };
 }
 function bfParseViagens(wb) {
   const ws = wb.Sheets[wb.SheetNames[0]];
@@ -3425,12 +3427,16 @@ function ViagensRel() {
   const [viag, setViag] = useState(() => lsLoad("buffer_viag"));
   const [err, setErr] = useState(null); const [busy, setBusy] = useState("");
   const [fS, setFS] = useState("todas"); const [q, setQ] = useState(""); const [fD, setFD] = useState(""); const [fCh, setFCh] = useState("todas"); const [fB, setFB] = useState([]);
+  const [bufBase, setBufBase] = useState(() => lsLoad("buffer_base"));
   const ref = useRef(null); const admin = useIsAdmin();
   useEffect(() => {
     let off = false;
     Promise.resolve(cloudLoad("buffer_viag")).then((row) => { if (off || !row || !row.data || !row.data.map) return; const at = lsLoad("buffer_viag")?.updatedAt; if (!at || new Date(row.updated_at) > new Date(at)) { const n = { ...row.data, updatedAt: row.updated_at }; setViag(n); lsSave("buffer_viag", n); } }).catch(() => {});
+    Promise.resolve(cloudLoad("buffer_base")).then((row) => { if (off || !row || !row.data || !row.data.rows) return; const at = lsLoad("buffer_base")?.updatedAt; if (!at || new Date(row.updated_at) > new Date(at)) setBufBase({ ...row.data, updatedAt: row.updated_at }); }).catch(() => {});
     return () => { off = true; };
   }, []);
+  /* Frota (IDENT_VEICULOS) da placa: mapa completo da Analise Frota; bases antigas só têm as placas bloqueadas */
+  const frotaMap = useMemo(() => { const m = {}; const k = (x) => String(x || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); (bufBase?.rows || []).forEach((r) => { if (r.p && r.f) m[k(r.p)] = r.f; }); Object.assign(m, bufBase?.fm || {}); return m; }, [bufBase]);
   async function onFile(e) {
     const file = e.target.files?.[0]; if (!file) return;
     setErr(null); setBusy("Lendo o relatório de viagens (pode levar alguns segundos)…");
@@ -3442,9 +3448,9 @@ function ViagensRel() {
     } catch (ex) { setErr(ex instanceof Error ? ex.message : "Não foi possível ler o relatório de viagens."); }
     finally { setBusy(""); e.target.value = ""; }
   }
-  const all = useMemo(() => { if (!viag || !viag.map) return []; return Object.entries(viag.map).map(([placa, t]) => { const c = bfViagClass(t); return { placa, nr: t[0], o: t[1], d: t[2], sa: t[3], ch: t[4], st: t[5], dt: t[6] || (t[3] || "").slice(0, 10), s: c.s, m: c.m }; }).map((r) => { const dias = bfDiasMov(r); return { ...r, dias, per: bfBandOf(dias) }; }).sort((a, b) => (a.s === b.s ? 0 : a.s === "gru" ? -1 : 1) || (b.dt || "").localeCompare(a.dt || "") || a.placa.localeCompare(b.placa)); }, [viag]);
+  const all = useMemo(() => { if (!viag || !viag.map) return []; return Object.entries(viag.map).map(([placa, t]) => { const c = bfViagClass(t); return { placa, nr: t[0], o: t[1], d: t[2], sa: t[3], ch: t[4], st: t[5], dt: t[6] || (t[3] || "").slice(0, 10), s: c.s, m: c.m }; }).map((r) => { const dias = bfDiasMov(r); return { ...r, dias, per: bfBandOf(dias), frota: frotaMap[r.placa.replace(/[^A-Z0-9]/g, "")] || "" }; }).sort((a, b) => (a.s === b.s ? 0 : a.s === "gru" ? -1 : 1) || (b.dt || "").localeCompare(a.dt || "") || a.placa.localeCompare(b.placa)); }, [viag, frotaMap]);
   const dests = useMemo(() => [...new Set(all.map((r) => r.d))].sort(), [all]);
-  const baseSemPer = useMemo(() => { const k = q.trim().toUpperCase(); return all.filter((r) => (fS === "todas" || r.s === fS) && (!fD || r.d === fD) && (fCh === "todas" || (fCh === "com" ? !!r.ch : !r.ch)) && (!k || r.placa.includes(k))); }, [all, fS, fD, fCh, q]);
+  const baseSemPer = useMemo(() => { const k = q.trim().toUpperCase(); return all.filter((r) => (fS === "todas" || r.s === fS) && (!fD || r.d === fD) && (fCh === "todas" || (fCh === "com" ? !!r.ch : !r.ch)) && (!k || r.placa.includes(k) || (r.frota && r.frota.toUpperCase().includes(k)))); }, [all, fS, fD, fCh, q]);
   const rows = useMemo(() => (fB.length ? baseSemPer.filter((r) => fB.includes(r.per)) : baseSemPer), [baseSemPer, fB]);
   /* períodos: contam sobre os demais filtros (menos o próprio período), para dar para trocar de período */
   const bands = useMemo(() => BF_BANDS.map(([label, , , pb]) => { const it = baseSemPer.filter((r) => r.per === label); const g = it.filter((r) => r.s === "gru").length; return { label, pb, n: it.length, g, t: it.length - g }; }), [baseSemPer]);
@@ -3454,8 +3460,8 @@ function ViagensRel() {
   const nG = all.filter((r) => r.s === "gru").length, nT = all.length - nG, nSem = all.filter((r) => !r.ch).length;
   function exportar() {
     const wb = XLSX.utils.book_new();
-    const aoa = [["Placa (carreta)", "Data da viagem", "Nº viagem", "Origem", "Destino", "Saída real", "Chegada real", "Status da viagem", "Situação", "Dias desde a última movimentação", "Período", "Critério"], ...rows.map((r) => [r.placa, bfDMY(r.dt), r.nr, r.o, r.d, r.sa ? `${bfDMY(r.sa)} ${bfHM(r.sa)}` : "", r.ch ? `${bfDMY(r.ch)} ${bfHM(r.ch)}` : "", r.st, r.s === "gru" ? "Em GRU" : "Em trânsito", r.dias ?? "", r.per, r.m])];
-    const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [14, 14, 10, 8, 8, 17, 17, 14, 12, 14, 16, 70].map((w) => ({ wch: w }));
+    const aoa = [["Frota", "Placa (carreta)", "Data da viagem", "Nº viagem", "Origem", "Destino", "Saída real", "Chegada real", "Status da viagem", "Situação", "Dias desde a última movimentação", "Período", "Critério"], ...rows.map((r) => [r.frota, r.placa, bfDMY(r.dt), r.nr, r.o, r.d, r.sa ? `${bfDMY(r.sa)} ${bfHM(r.sa)}` : "", r.ch ? `${bfDMY(r.ch)} ${bfHM(r.ch)}` : "", r.st, r.s === "gru" ? "Em GRU" : "Em trânsito", r.dias ?? "", r.per, r.m])];
+    const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [10, 14, 14, 10, 8, 8, 17, 17, 14, 12, 14, 16, 70].map((w) => ({ wch: w }));
     XLSX.utils.book_append_sheet(wb, ws, "Relatorio viagens"); const d = new Date();
     XLSX.writeFile(wb, `Relatorio_viagens_${d.getFullYear()}${devPad2(d.getMonth() + 1)}${devPad2(d.getDate())}.xlsx`);
   }
@@ -3490,16 +3496,16 @@ function ViagensRel() {
         <div className="hr-tabs">{[["todas", "Todas"], ["gru", "Em GRU"], ["transito", "Em trânsito"]].map(([k, l]) => <button key={k} type="button" className={`hr-tab ${fS === k ? "on" : ""}`} onClick={() => setFS(k)}>{l}</button>)}</div>
         <label className="hr-dia">Destino <select value={fD} onChange={(e) => setFD(e.target.value)}><option value="">Todos</option>{dests.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
         <label className="hr-dia">Chegada real <select value={fCh} onChange={(e) => setFCh(e.target.value)}><option value="todas">Todas</option><option value="com">Com chegada real</option><option value="sem">Sem chegada real</option></select></label>
-        <input className="eq-search" placeholder="Buscar placa…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="eq-search" placeholder="Buscar placa ou frota…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {filtroTxt && <section className="client-table-card bf-card hr-plates-box"><div className="client-toolbar"><div><strong>Placas · {filtroTxt} · {numberInt.format(rows.length)}</strong><small>verde = em GRU · laranja = em trânsito · número = dias desde a última movimentação · clique na placa para ver a viagem</small></div></div>
-        <div className="hr-plates">{rows.slice(0, 800).map((r) => <button key={r.placa} type="button" className={`hr-plate ${r.s === "gru" ? "ok" : ""}`} title={`${r.o} → ${r.d} · ${r.per || "sem data"}`} onClick={() => setQ(r.placa)}>{r.placa}<small>{r.dias === null ? "—" : `${r.dias}d`}</small></button>)}
+        <div className="hr-plates">{rows.slice(0, 800).map((r) => <button key={r.placa} type="button" className={`hr-plate ${r.s === "gru" ? "ok" : ""}`} title={`${r.frota ? `Frota ${r.frota} · ` : ""}${r.o} → ${r.d} · ${r.per || "sem data"}`} onClick={() => setQ(r.placa)}>{r.placa}<small>{r.dias === null ? "—" : `${r.dias}d`}</small></button>)}
           {!rows.length && <span className="bf-empty">Nenhuma placa com esses filtros.</span>}</div>
         {rows.length > 800 && <small className="bf-tag">Mostrando 800 de {numberInt.format(rows.length)} placas · a tabela abaixo e o Excel trazem todas.</small>}</section>}
       <section className="client-table-card bf-card"><div className="client-toolbar"><div><strong>Placas × última viagem · {numberInt.format(rows.length)} de {numberInt.format(all.length)}</strong><small>Em GRU = origem e destino GRU/EXA, ou qualquer origem chegando em GRU/EXA com chegada real · destino em outra filial = em trânsito</small></div></div>
-        <div className="diag-scroll hr-scroll tall"><table className="bf-tbl hr-small"><thead><tr><th>Placa</th><th>Data da viagem</th><th>Viagem</th><th>Origem → Destino</th><th>Saída real</th><th>Chegada real</th><th>Status</th><th>Situação</th><th>Dias</th><th>Critério</th></tr></thead>
-          <tbody>{rows.slice(0, 400).map((r) => <tr key={r.placa} className={r.s === "gru" ? "" : "hr-lote"}><td><b>{r.placa}</b></td><td>{bfDMY(r.dt)}</td><td>{r.nr}</td><td>{r.o} → <b>{r.d}</b></td><td>{r.sa ? `${bfDM(r.sa)} ${bfHM(r.sa)}` : "—"}</td><td>{r.ch ? <b>{`${bfDM(r.ch)} ${bfHM(r.ch)}`}</b> : <span className="bf-tag">sem chegada</span>}</td><td>{r.st}</td><td><span className={`bf-chip ${r.s === "gru" ? "ok" : "bad"}`}>{r.s === "gru" ? "Em GRU" : "Em trânsito"}</span></td><td>{r.dias === null ? "—" : r.dias}</td><td>{r.m}</td></tr>)}
-            {!rows.length && <tr><td colSpan={10} className="bf-empty">Nenhuma placa com esses filtros.</td></tr>}</tbody></table></div>
+        <div className="diag-scroll hr-scroll tall"><table className="bf-tbl hr-small"><thead><tr><th>Frota</th><th>Placa</th><th>Data da viagem</th><th>Viagem</th><th>Origem → Destino</th><th>Saída real</th><th>Chegada real</th><th>Status</th><th>Situação</th><th>Dias</th><th>Critério</th></tr></thead>
+          <tbody>{rows.slice(0, 400).map((r) => <tr key={r.placa} className={r.s === "gru" ? "" : "hr-lote"}><td><b>{r.frota || "—"}</b></td><td>{r.placa}</td><td>{bfDMY(r.dt)}</td><td>{r.nr}</td><td>{r.o} → <b>{r.d}</b></td><td>{r.sa ? `${bfDM(r.sa)} ${bfHM(r.sa)}` : "—"}</td><td>{r.ch ? <b>{`${bfDM(r.ch)} ${bfHM(r.ch)}`}</b> : <span className="bf-tag">sem chegada</span>}</td><td>{r.st}</td><td><span className={`bf-chip ${r.s === "gru" ? "ok" : "bad"}`}>{r.s === "gru" ? "Em GRU" : "Em trânsito"}</span></td><td>{r.dias === null ? "—" : r.dias}</td><td>{r.m}</td></tr>)}
+            {!rows.length && <tr><td colSpan={11} className="bf-empty">Nenhuma placa com esses filtros.</td></tr>}</tbody></table></div>
         {rows.length > 400 && <small className="bf-tag">Mostrando 400 de {numberInt.format(rows.length)} · use os filtros ou extraia o Excel para ver todas.</small>}</section>
     </>}
   </div>;
@@ -3539,8 +3545,8 @@ function BufferGru() {
       const wb = await readBook(file, {});
       const p = bfParseBase(wb);
       const now = new Date().toISOString();
-      const next = { rows: p.rows, cp: p.cp, cpCount: p.cpCount, hasCp: p.hasCp, label: file.name, dia: bfIsoDay(new Date()), updatedAt: now };
-      setBase(next); lsSave("buffer_base", next); cloudSave("buffer_base", { rows: p.rows, cp: p.cp, cpCount: p.cpCount, hasCp: p.hasCp, label: file.name, dia: next.dia }, `${file.name} · ${p.rows.length} bloqueio(s)`);
+      const next = { rows: p.rows, cp: p.cp, cpCount: p.cpCount, hasCp: p.hasCp, fm: p.fm, label: file.name, dia: bfIsoDay(new Date()), updatedAt: now };
+      setBase(next); lsSave("buffer_base", next); cloudSave("buffer_base", { rows: p.rows, cp: p.cp, cpCount: p.cpCount, hasCp: p.hasCp, fm: p.fm, label: file.name, dia: next.dia }, `${file.name} · ${p.rows.length} bloqueio(s)`);
       if (!p.hasCp) setErr('Não encontrei a aba "Check Patio": nenhuma carreta será considerada no pátio pela planilha.');
     } catch (ex) { setErr(ex instanceof Error ? ex.message : "Não foi possível ler a planilha."); }
     finally { setBusy(""); e.target.value = ""; }
